@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const screen=!!$("screenImage");
-let s=null,connected=false,pending=false,stream=null,clockAt=0;
+let s=null,connected=false,pending=false,stream=null,clockAt=0,lastSeen=0;
 let font=24;
 try{font=Math.max(16,Math.min(42,Number(localStorage.getItem("tablet-font"))||24));}catch{}
 const loopback=location.hostname==="127.0.0.1";
@@ -32,11 +32,13 @@ function render(v){
 function connect(){
  if(stream)stream.close();
  stream=new EventSource(screen?"/api/screen-events":"/api/events");
- stream.onmessage=e=>{try{render(JSON.parse(e.data));status(true,"На связи")}catch{status(false,"Ошибка данных")}};
+ stream.onmessage=e=>{try{lastSeen=Date.now();render(JSON.parse(e.data));status(true,"На связи")}catch{status(false,"Ошибка данных")}};
+ stream.addEventListener("heartbeat",()=>{lastSeen=Date.now();status(true,"На связи")});
  stream.onerror=()=>status(false,"Нет связи · переподключение");
 }
 async function post(path,body){
- return fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),5000);
+ try{return await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",signal:controller.signal});}finally{clearTimeout(timer)}
 }
 async function command(op,index){
  if(!s||!connected||pending)return;
@@ -79,4 +81,5 @@ if(!screen){
  });
  setInterval(()=>{if(s){const sec=s.elapsed+(s.running?Math.floor((performance.now()-clockAt)/1000):0);$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");}},250);
 }
+setInterval(()=>{if(connected&&Date.now()-lastSeen>16000){status(false,"Нет связи · переподключение");connect()}},3000);
 boot();

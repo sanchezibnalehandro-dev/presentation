@@ -149,6 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404,{"error":"Not found"})
     def do_POST(self):
         if not self.valid_host() or self.headers.get("Origin")!="http://"+self.server.authority or self.headers.get_content_type()!="application/json":
+            self.close_connection=True
             return self.forbidden()
         try:
             n=int(self.headers.get("Content-Length","0"))
@@ -182,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                 if current["rev"]!=last:
                     data=("data: "+json.dumps(current,ensure_ascii=False)+"\n\n").encode()
                     last=current["rev"]
-                else: data=b": heartbeat\n\n"
+                else: data=b"event: heartbeat\ndata: {}\n\n"
                 self.wfile.write(data)
                 self.wfile.flush()
         except (OSError,ValueError): return
