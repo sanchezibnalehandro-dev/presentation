@@ -6,6 +6,8 @@ import json
 import mimetypes
 import secrets
 import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -197,6 +199,76 @@ def candidates():
     return sorted(found)
 def is_lan(ip):
     return isinstance(ip,ipaddress.IPv4Address) and any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+
+# Query actual Windows hardware adapters, not the hostname's unordered list
+# (which can contain WSL, Hyper-V and VPN addresses).
+WINDOWS_ADAPTERS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$items = @(Get-NetAdapter -Physical | Where-Object {$_.Status -eq 'Up'} | ForEach-Object {
+    $a = $_
+    $gw = @(Get-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
+    Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+      Where-Object {$_.AddressState -eq 'Preferred' -and -not $_.SkipAsSource} |
+      ForEach-Object {
+        [PSCustomObject]@{
+          address = $_.IPAddress
+          name = $a.Name
+          description = $a.InterfaceDescription
+          medium = [string]$a.NdisPhysicalMedium
+          gateway = ($gw.Count -gt 0)
+          index = $a.ifIndex
+        }
+      }
+})
+ConvertTo-Json -InputObject $items -Compress -Depth 3
+"""
+
+def rank_adapters(records):
+    """Rank private addresses of active physical adapters, preferring Wi-Fi.
+    Refuse to guess if multiple different addresses have identical top rank."""
+    ranked = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        try:
+            ip = ipaddress.ip_address(r.get("address", ""))
+        except ValueError:
+            continue
+        if not is_lan(ip):
+            continue
+        name = str(r.get("name", ""))
+        desc = str(r.get("description", ""))
+        label = (name + " " + desc).lower()
+        if any(x in label for x in ("vpn", "wireguard", "wintun", "tailscale", "zerotier", "hyper-v", "virtual", "vmware", "virtualbox", "loopback", "bluetooth", "wsl")):
+            continue
+        medium = str(r.get("medium", "")).lower()
+        wifi = medium in ("1", "9", "wirelesslan", "native802_11") or any(x in medium+label for x in ("wi-fi", "wifi", "wireless", "wlan", "802.11", "беспровод"))
+        rank = (int(wifi), int(r.get("gateway") is True))
+        ranked.append((rank, str(ip), name))
+    ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    if not ranked:
+        return None
+    top = [r for r in ranked if r[0] == ranked[0][0]]
+    if len({r[1] for r in top}) != 1:
+        return None
+    return top[0][1], top[0][2]
+
+def auto_adapter():
+    if sys.platform != "win32":
+        return None
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ADAPTERS],
+            capture_output=True, check=True, timeout=12,
+            encoding="utf-8-sig", errors="strict")
+        records = json.loads(out.stdout)
+        if isinstance(records, dict):
+            records = [records]
+        return rank_adapters(records) if isinstance(records, list) else None
+    except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+        return None
+
 def choose_file():
     from tkinter import Tk, filedialog
     root=Tk(); root.withdraw()
@@ -211,12 +283,19 @@ def make_server(address, port, state, local):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--deck")
-    parser.add_argument("--host",help="LAN IPv4 адрес физического адаптера")
+    parser.add_argument("--host",help="LAN IPv4 адрес физического адаптера (переопределяет авто)")
+    parser.add_argument("--manual",action="store_true",help="Ручной выбор IPv4 вместо автоопределения")
     parser.add_argument("--port",type=int,default=8765)
     args=parser.parse_args()
     frames=load_deck(args.deck or choose_file())
     ip=args.host
+    if not ip and not args.manual:
+        selected=auto_adapter()
+        if selected:
+            ip,name=selected
+            print("Автоматически выбран адаптер:",name,"—",ip)
     if not ip:
+        print("Автоматический выбор недоступен или неоднозначен. Укажите адрес вручную.")
         try: print("Найденные частные IPv4:",", ".join(candidates()) or "нет")
         except OSError: pass
         ip=input("Введите IPv4 Wi-Fi/Ethernet ноутбука (не VPN): ").strip()

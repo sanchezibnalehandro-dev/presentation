@@ -2,7 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from server import State,load_deck,is_lan
+from server import State,load_deck,is_lan,rank_adapters,auto_adapter
+from unittest.mock import patch
+from types import SimpleNamespace
 import ipaddress
 import threading
 import http.client
@@ -68,6 +70,27 @@ class TestDeck(unittest.TestCase):
             self.assertEqual(request("POST","/api/command",{"op":"jump","index":1,"rev":0},cookie)[0],200)
             self.assertEqual(request("POST","/api/command",{"op":"jump","index":0,"rev":0},cookie)[0],409)
         finally: server.shutdown();server.server_close();worker.join()
+    def test_rank_adapters(self):
+        records=[
+            {"address":"10.6.7.1","name":"VPN","gateway":True},
+            {"address":"172.22.80.1","name":"vEthernet (WSL)","gateway":True},
+            {"address":"192.168.1.75","name":"Wi-Fi","medium":"9","gateway":True},
+            {"address":"192.168.2.4","name":"Ethernet","medium":"802.3","gateway":True},
+        ]
+        self.assertEqual(rank_adapters(records),("192.168.1.75","Wi-Fi"))
+        records[2]["address"]="172.20.10.3"  # phone hotspot subnet
+        self.assertEqual(rank_adapters(records),("172.20.10.3","Wi-Fi"))
+        self.assertIsNone(rank_adapters(records[:2]))
+        self.assertEqual(rank_adapters(records[-1:]),("192.168.2.4","Ethernet"))
+        self.assertIsNone(rank_adapters(records+[{"address":"192.168.5.2","name":"Wi-Fi 2","medium":"9","gateway":True}]))
+        self.assertIsNone(rank_adapters([{"address":"169.254.2.4","name":"Wi-Fi"}]))
+        self.assertEqual(rank_adapters([{"address":"192.168.4.2","name":"Беспроводная сеть","gateway":False}]),("192.168.4.2","Беспроводная сеть"))
+    def test_auto_adapter(self):
+        payload=[{"address":"192.168.43.11","name":"Wi-Fi","medium":"9","gateway":True}]
+        with patch("server.sys.platform","win32"),patch("server.subprocess.run",return_value=SimpleNamespace(stdout=json.dumps(payload))):
+            self.assertEqual(auto_adapter(),("192.168.43.11","Wi-Fi"))
+        with patch("server.sys.platform","win32"),patch("server.subprocess.run",side_effect=OSError):
+            self.assertIsNone(auto_adapter())
     def test_lan(self):
         self.assertTrue(is_lan(ipaddress.ip_address("192.168.1.5")))
         self.assertFalse(is_lan(ipaddress.ip_address("8.8.8.8")))
