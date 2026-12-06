@@ -1,0 +1,26 @@
+name: Tablet Presenter checks
+on:
+  pull_request:
+    paths:
+      - 'course-studio/tablet/**'
+      - 'START_TABLET_PRESENTER.cmd'
+      - '.github/workflows/tablet-presenter.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s course-studio/tablet -p test_server.py -v
+      - run: node --check course-studio/tablet/app.js
